@@ -74,13 +74,15 @@ const CFG = DATA.cfg, SUBS = CFG.order;
 const KEY = CFG.key;
 let S = null;
 try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
-S = Object.assign({rec: {}, wrong: {}, fav: {}, mock: {}, hist: [], cur: null,
+S = Object.assign({rec: {}, wrong: {}, fav: {}, mock: {}, hist: [], cur: null, sprint: {},
                    prefs: {s: SUBS[0], star: 1, mode: 'all', pat: '', shuf: false, mshuf: false}, plan: {chk: {}, snap: {}}}, S || {});
+/* localStorage 若曾寫入 prefs:null／plan:null，Object.assign 會蓋掉預設 → 進站空白 */
 S.prefs = Object.assign({s: SUBS[0], star: 1, mode: 'all', pat: '', shuf: false, mshuf: false}, (S.prefs && typeof S.prefs === 'object') ? S.prefs : {});
 S.plan = Object.assign({chk: {}, snap: {}}, (S.plan && typeof S.plan === 'object') ? S.plan : {});
 if (S.prefs.mshuf == null) S.prefs.mshuf = false;
 if (S.prefs.pat == null) S.prefs.pat = '';
 if (!SUBS.includes(S.prefs.s)) S.prefs.s = SUBS[0];
+if (!S.sprint) S.sprint = {};
 if (!S.rec || typeof S.rec !== 'object') S.rec = {};
 if (!S.wrong || typeof S.wrong !== 'object') S.wrong = {};
 if (!S.fav || typeof S.fav !== 'object') S.fav = {};
@@ -124,36 +126,122 @@ DATA.hot.concat(DATA.single, DATA.old).forEach(q => { if (q.ans != null) POOL[q.
 
 const subjMin = s => CFG.subj[s].min;
 
-/* ---------- 仿真模擬考 ---------- */
+/* ---------- 仿真模擬考（章配額＋組成硬配額＋上一屆原題上限） ---------- */
 const NQ = s => DATA.blocks[s].reduce((a, b) => a + b[1], 0);
 const SIMU = s => ((DATA.sim || {})[s] || {}).unseen || 0;
+const simCfg = s => (DATA.sim || {})[s] || {};
+const topEd = q => Math.max(0, ...String(q.refs || '').split('、').map(r => parseInt(r, 10) || 0));
+const lastEd = () => (CFG.last_ed != null ? CFG.last_ed : Math.max(0, ...SUBS.flatMap(s => POOL[s].map(topEd))));
+const isG1 = q => !q.old && topEd(q) >= lastEd();
+const buck = q => q.old ? 'old' : (q.n >= 2 ? 'hi' : 'one');
 function genSim(s) {
-  const blocks = DATA.blocks[s], u = SIMU(s);
-  const want = blocks.map(b => b[1] * u), slots = want.map(Math.floor);
-  const left = Math.round(NQ(s) * u) - slots.reduce((a, b) => a + b, 0);
-  want.map((w, i) => [w - slots[i], i]).sort((a, b) => b[0] - a[0]).slice(0, Math.max(0, left)).forEach(([, i]) => slots[i]++);
+  const blocks = DATA.blocks[s], N = NQ(s), sim = simCfg(s), u = sim.unseen || 0, comp = sim.comp || {};
+  const g1Dist = sim.g1_dist || (s === 'law' ? [[0, 0.7], [1, 0.3]] : [[0, 0.3], [1, 0.4], [2, 0.1], [5, 0.1], [6, 0.1]]);
+  let g1Target = 0, _r = Math.random();
+  for (const [k, p] of g1Dist) { _r -= p; g1Target = k; if (_r <= 0) break; }
+  const hasOld = POOL[s].some(q => q.old);
+  const tFresh = Math.round(N * u);
+  const seenN = N - tFresh;
+  const hiS = comp.hi || 0, oneS = comp.one || 0, oldS = hasOld ? (comp.old || 0) : 0;
+  const den = (hiS + oneS + oldS) || 1;
+  let tHi = Math.round(seenN * hiS / den), tOld = Math.round(seenN * oldS / den);
+  let tOne = Math.max(0, seenN - tHi - tOld);
+  const wantFresh = blocks.map(b => b[1] * u), freshSlots = wantFresh.map(Math.floor);
+  let leftF = tFresh - freshSlots.reduce((a, b) => a + b, 0);
+  wantFresh.map((w, i) => [w - freshSlots[i], i]).sort((a, b) => b[0] - a[0]).slice(0, Math.max(0, leftF)).forEach(([, i]) => freshSlots[i]++);
   const picks = [], used = new Set(), CP = DATA.cpair || {};
+  let nG1 = 0, nHi = 0, nOne = 0, nOld = 0, nFresh = 0;
   const ok = q => !used.has(q.id) && !(CP[q.id] || []).some(k => used.has(k));
+  const wBoost = q => {
+    let w = q.sw || 0.005;
+    if (isG1(q)) w *= (nG1 < g1Target ? 12 : 0.001); // 目標內拉高、超過就幾乎不抽
+    const b = buck(q);
+    if (b === 'hi' && nHi >= tHi && (nOne < tOne || nOld < tOld)) w *= 0.15;
+    if (b === 'one' && nOne >= tOne && (nHi < tHi || nOld < tOld)) w *= 0.15;
+    if (b === 'old' && nOld >= tOld) w *= 0.05;
+    if (!S.rec[q.id] && nFresh >= tFresh) w *= 0.5;
+    if (!S.rec[q.id] && nFresh < tFresh) w *= 1.8;
+    return w;
+  };
+  const take = q => {
+    picks.push(q); used.add(q.id);
+    if (isG1(q)) nG1++;
+    const b = buck(q); if (b === 'hi') nHi++; else if (b === 'one') nOne++; else nOld++;
+    if (!S.rec[q.id]) nFresh++;
+  };
   blocks.forEach(([ch, k], i) => {
-    const cand = POOL[s].filter(q => q.ch === ch).map(q => ({q, key: Math.pow(Math.random(), 1 / (q.sw || 0.005))})).sort((a, b) => b.key - a.key);
+    const cand = POOL[s].filter(q => q.ch === ch);
     let n = 0;
-    const take = q => { picks.push(q); used.add(q.id); n++; };
-    for (const x of cand) if (n < slots[i] && !S.rec[x.q.id] && ok(x.q)) take(x.q);
-    for (const x of cand) if (n < k && ok(x.q)) take(x.q);
+    const ranked = () => cand.filter(ok).map(q => ({q, key: Math.pow(Math.random(), 1 / Math.max(wBoost(q), 1e-9))})).sort((a, b) => b.key - a.key);
+    for (const x of ranked()) {
+      if (n >= freshSlots[i]) break;
+      if (S.rec[x.q.id]) continue;
+      if (isG1(x.q) && nG1 >= g1Target) continue;
+      take(x.q); n++;
+    }
+    for (const x of ranked()) {
+      if (n >= k) break;
+      if (isG1(x.q) && nG1 >= g1Target) continue;
+      take(x.q); n++;
+    }
+    if (n < k) for (const x of ranked()) { if (n >= k) break; take(x.q); n++; }
   });
+  // 上一屆原題不足目標 → 同章換成 g1；超標 → 換成非 g1
+  const swapG1 = (wantMore) => {
+    const idxs = picks.map((q, i) => [i, q]).filter(([, q]) => wantMore ? !isG1(q) : isG1(q));
+    for (let t = 0; t < idxs.length; t++) {
+      if (wantMore ? nG1 >= g1Target : nG1 <= g1Target) break;
+      const [idx, q] = wantMore ? idxs[t] : idxs[idxs.length - 1 - (t % idxs.length)];
+      const alt = POOL[s].filter(x => x.ch === q.ch && ok(x) && (wantMore ? isG1(x) : !isG1(x)))
+        .map(x => ({x, key: Math.pow(Math.random(), 1 / (x.sw || 0.005))})).sort((a, b) => b.key - a.key)[0];
+      if (!alt) continue;
+      used.delete(q.id); picks[idx] = alt.x; used.add(alt.x.id);
+      nG1 += wantMore ? 1 : -1;
+      const ob = buck(q), nb = buck(alt.x);
+      if (ob === 'hi') nHi--; else if (ob === 'one') nOne--; else nOld--;
+      if (nb === 'hi') nHi++; else if (nb === 'one') nOne++; else nOld++;
+      if (!S.rec[q.id]) nFresh--;
+      if (!S.rec[alt.x.id]) nFresh++;
+    }
+  };
+  if (nG1 > g1Target) swapG1(false);
+  if (nG1 < g1Target) swapG1(true);
   return {ids: picks.map(q => ({q, k: q.pos + Math.random() * 1e-6})).sort((a, b) => a.k - b.k).map(x => x.q.id),
           fresh: picks.filter(q => !S.rec[q.id]).length};
 }
 function simCard(rm) {
+  const next = (CFG.next_ed != null ? CFG.next_ed : lastEd() + 1);
   const u = SUBS.map(s => `${SHORT[s]} 約 ${Math.round(SIMU(s) * 100)}% 新題`).join('、');
   return `<div class="card"><b>🎯 仿真模擬考</b>
-    <div class="mut">照真考從 116 版題庫抽常識 50＋道德 50 題，60 分鐘、合計 70 分及格；可重刷。</div>
+    <div class="mut">對準第 ${next} 屆機制（逐屆滾動驗證定稿）・每次新卷・章配額／近屆原題目標／高頻單屆組成照真考・${u}・可重刷。不猜題目，練的是真考出題方式。</div>
     ${SUBS.map(s => `<button class="primary" data-act="sstart" data-arg="${s}">${SHORT[s]}（${NQ(s)} 題 ${subjMin(s)} 分）</button>`).join('')}
     <div class="mut">${SUBS.filter(s => rm('sim-' + s)).map(s => SHORT[s] + rm('sim-' + s)).join('<br>')}</div></div>`;
 }
+function withOptMap(q, map) {
+  if (!q || !map || !q.opts) return q;
+  const opts = map.map(i => q.opts[i]);
+  let ans = q.ans;
+  if (Array.isArray(ans)) ans = ans.map(a => map.indexOf(a - 1) + 1);
+  else if (ans != null) ans = map.indexOf(ans - 1) + 1;
+  return Object.assign({}, q, {opts, ans});
+}
+function mockOptMaps(ids) {
+  if (!S.prefs.mshuf) return null;
+  const m = {};
+  ids.forEach(id => {
+    const q = ITEMS[id];
+    if (!q || !q.opts || !q.opts.length) return;
+    const idx = q.opts.map((_, i) => i);
+    m[id] = shuffle(idx);
+  });
+  return m;
+}
 function paperFromCur(c) {
-  if (c.ids) return {id: c.pid, name: c.name, min: c.min, items: c.ids.map(id => ITEMS[id]).filter(Boolean)};
-  return paperOf(c.pid);
+  const base = c.ids
+    ? {id: c.pid, name: c.name, min: c.min, items: c.ids.map(id => ITEMS[id]).filter(Boolean)}
+    : paperOf(c.pid);
+  if (!base || !c.omap) return base;
+  return Object.assign({}, base, {items: base.items.map(q => withOptMap(q, c.omap[q.id]))});
 }
 const SUBJ = {}, SHORT = {};
 SUBS.forEach(s => { SUBJ[s] = CFG.subj[s].name; SHORT[s] = CFG.subj[s].short; });
@@ -162,9 +250,10 @@ const score100 = (right, n) => Math.round(right * 10000 / n) / 100;
 const app = document.getElementById('app');
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 const paperOf = id => DATA.mock.find(p => p.id === id);
-const isOk = (q, a) => q.ans == null || a === q.ans;
+const isOk = (q, a) => q.ans == null || a === q.ans || (Array.isArray(q.ans) && q.ans.includes(a));
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const mockOrder = ids => S.prefs.mshuf ? shuffle([...ids]) : [...ids];
+const mockShuffleNote = () => S.prefs.mshuf ? '、題目與選項皆隨機順序' : '';
 const fmt = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 
 let view = 'home', tab = 'practice', sess = null, result = null, timerId = null;
@@ -258,11 +347,11 @@ function buildPlan(n, startMs) {
   for (let i = 0; i < polish; i++) {
     const s = SUBS[i % SUBS.length];
     const tasks = [Sm(s, (CFG.subj[s].min || 60) + 20), W(wSub, 30)];
-    if (i === polish - 1) tasks.push(C('複習錯題／高頻（本站無獨立數字頁）', 45, ''));
+    if (i === polish - 1) tasks.push(C('看完 🔢 數字速記', 45, ''));
     push(tasks);
   }
   if (exam) push([
-    C('出門前複習錯題本', 15, ''),
+    C('出門前看 🔢 數字速記', 15, ''),
     C('准考證、身分證、文具帶齊', 5),
   ], '考試');
   while (days.length < n) {
@@ -304,7 +393,7 @@ const dayTime = di => planStartMs() + di * 86400000;
 const dayOpen = di => di <= todayIdx() || !!(S.plan.open || {})[di];
 const dayStart = di => Math.min(dayTime(di), (S.plan.open || {})[di] || Infinity);
 function noteHref(prefix) {
-  if (typeof prefix === 'string' && prefix.endsWith('.html')) return `${prefix}?v=1795663172`;
+  if (typeof prefix === 'string' && prefix.endsWith('.html')) return `${prefix}?v=1796236098`;
   const ids = [].concat(prefix).map(p => Object.keys(NOTE).find(t => t.startsWith(p))).filter(Boolean).map(k => NOTE[k]);
   return '';
 }
@@ -494,10 +583,15 @@ function practiceTab() {
     p.pat ? (PAT_LABEL[p.pat] || p.pat) : '各句型',
     p.shuf ? '隨機' : null,
   ].filter(Boolean).join(' · ');
+  const sp = sprintStats(p.s);
   let h = `<div class="card"><div class="seg">${SUBS.map(s =>
     `<button data-act="subj" data-arg="${s}" class="${p.s === s ? 'on' : ''}">${SHORT[s]}</button>`).join('')}</div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">${presets.map(b =>
       `<button type="button" data-act="boost" data-arg="${b.star}|${b.pat}|${b.mode}">${esc(b.label)}</button>`).join('')}</div>
+    <div class="mut" style="margin:0 0 8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <button type="button" data-act="sprint" data-arg="${p.s}" style="padding:4px 10px;font-size:13px">單屆衝刺 · 未勾 ${sp.left}/${sp.n}</button>
+      <span>只考過 1 屆；預設只看章節，點章再展開</span>
+    </div>
     <details style="margin-top:4px"><summary class="mut" style="cursor:pointer">進階篩選：${esc(filterSummary)}</summary>
     <div style="margin-top:8px">
     <label>範圍 <select data-pref="mode"><option value="all">全部</option><option value="new">只做沒做過</option><option value="weak">沒做過＋上次錯</option></select></label>
@@ -527,7 +621,7 @@ function mockTab() {
   if (S.day) { S.day = null; if (S.cur && S.cur.day) S.cur = null; save(); }
   const need = SUBS.map(s => `${SHORT[s]}≥70`).join('、');
   h += `<div class="card mut">⏱ 限時・交卷才看答案・${need}。錯題進錯題本。
-    <label style="display:inline;margin-left:8px"><input type="checkbox" data-pref="mshuf" ${S.prefs.mshuf ? 'checked' : ''}> 新開卷隨機順序</label></div>`;
+    <label style="display:inline;margin-left:8px"><input type="checkbox" data-pref="mshuf" ${S.prefs.mshuf ? 'checked' : ''}> 新開卷題目＋選項隨機</label></div>`;
   const rm = k => S.mock[k] ? ` · 最高 ${S.mock[k].best} 分 · 做過 ${S.mock[k].times} 次` : '';
   h += `${simCard(rm)}`;
   const paperRow = p => {
@@ -691,8 +785,8 @@ function anaData(s) {
     const Lq = L.filter(f), d = Lq.filter(q => S.rec[q.id]);
     return {name, share, n: Lq.length, done: d.length, right: d.filter(q => S.rec[q.id].last).length};
   };
-  const cats = [cat('⭐ 高頻（考過 2 屆以上）', comp.hi, q => !q.old && q.n >= 2), cat('只考過 1 屆', comp.one, q => !q.old && q.n < 2),
-                cat('📜 舊屆題', comp.old, q => q.old)];
+  // 舊屆補充池已清空：不再列「舊屆題」分類（避免 0 題卻顯示卷面占比）
+  const cats = [cat('⭐ 高頻（考過 2 屆以上）', comp.hi, q => !q.old && q.n >= 2), cat('只考過 1 屆', comp.one, q => !q.old && q.n < 2)];
   const calc = L.some(isCalc) ? [cat('計算題', null, isCalc), cat('觀念題', null, q => !isCalc(q))] : [];
   const rep = L.filter(q => { const r = S.rec[q.id]; return r && r.w >= 2 && !r.last; }).length;
   return {Eo, nf, an, nwr, tq, cal, pace: subjMin(s) * 60 / N, V, N, u, E, need, pass: nRec >= 60 ? phi((E - need + 0.5) / Math.sqrt(V || 1)) : null, ft, k1, n1, nRec, chs, cats, calc, src, rep,
@@ -733,7 +827,7 @@ function anaTab() {
     h += `<div class="card"><b>📈 ${SHORT[s]}</b>`;
     h += d.pass == null ? `<div class="mut">已作答 ${d.nRec} 題，滿 60 題後推估。</div>`
       : `<div class="big">${Math.round(d.E / d.N * 100)} 分</div><div>及格機率約 <b class="${d.pass >= 0.8 ? 'pass' : 'fail'}">${Math.round(d.pass * 100)}%</b>
-        <span class="mut">（舊題約 ${Math.round((1 - d.u) * 100)}%／新題約 ${Math.round(d.u * 100)}%）</span></div>`;
+        <span class="mut">（考古約 ${Math.round((1 - d.u) * 100)}%／新題約 ${Math.round(d.u * 100)}%）</span></div>`;
     const cal = d.cal.slice(0, 5);
     if (d.pass != null && cal.length >= 3) {
       const off = cal.reduce((a, b) => a + b, 0) / cal.length, E2 = Math.max(0, Math.min(d.N, d.E + off * d.N / 100)), p2 = phi((E2 - d.need + 0.5) / Math.sqrt(d.V || 1));
@@ -746,13 +840,14 @@ function anaTab() {
     if (simAvg != null && simAvg < 70) adv.push(`仿真均 ${simAvg}，未到 70`);
     if (d.rep) adv.push(`${d.rep} 題常錯 → 用下面重做`);
     if (adv.length) h += `<div style="margin:8px 0">${adv.map(a => `<p style="margin:4px 0">• ${a}</p>`).join('')}</div>`;
-    h += `<div style="margin:8px 0"><button class="primary" data-act="bstart" data-arg="${s}">🚀 提分衝刺 30 題</button></div>`;
+    h += `<div style="margin:8px 0"><button class="primary" data-act="bstart" data-arg="${s}">提分衝刺 30 題</button>
+      <button data-act="sprint" data-arg="${s}">單屆衝刺清單</button></div>`;
     h += top.map(c => `<button data-act="astart" data-arg="${s}|${c.idx}">「${esc(c.ch)}」錯＋未做</button>`).join('');
     h += `<button data-act="astart" data-arg="${s}|new">可能考、未做 40 題</button><button data-act="astart" data-arg="${s}|w" ${d.rep ? '' : 'disabled'}>常錯（${d.rep}）</button>`;
     h += `<details style="margin-top:10px"><summary class="mut" style="cursor:pointer">📋 各章明細</summary><table><tr><th>章節</th><th>做過</th><th>上次對</th><th>失分</th></tr>` +
       [...d.chs].sort((a, b) => b.loss - a.loss).map(c => `<tr><td>${esc(c.ch)}（${c.k}）</td><td>${c.done}/${c.n}</td><td>${c.acc == null ? '—' : Math.round(c.acc * 100) + '%'}</td><td>${c.loss.toFixed(1)}</td></tr>`).join('') + '</table></details></div>';
   });
-  h += '<details class="card mut"><summary style="cursor:pointer">ℹ️ 推估怎麼算</summary><p>舊題用答對率、新題用亂猜與穩定性中間值；方向參考，非保證。仿真通常比真考高 5～20 分。</p></details>';
+  h += '<details class="card mut"><summary style="cursor:pointer">ℹ️ 推估怎麼算</summary><p>考古題用答對率、卷面新題用亂猜與穩定性中間值；方向參考，非保證。仿真通常比真考高 5～20 分。「考古」＝主庫曾出現過的題，不是已下架的舊屆補充池。</p></details>';
   return h;
 }
 
@@ -776,7 +871,7 @@ function qCard(q, a, reveal, label) {
   q.opts.forEach((o, k) => {
     const n = k + 1;
     let c = '';
-    if (shown) { if (q.ans == null || n === q.ans) c = 'ok'; else if (n === a) c = 'bad'; }
+    if (shown) { if (isOk(q, n)) c = 'ok'; else if (n === a) c = 'bad'; }
     else if (a === n) c = 'sel';
     h += `<button class="opt ${c}" data-act="pick" data-arg="${n}" ${shown ? 'disabled' : ''}><b>(${n})</b> ${esc(o)}</button>`;
   });
@@ -784,7 +879,7 @@ function qCard(q, a, reveal, label) {
   if (shown) {
     const ok = a !== 0 && isOk(q, a);
     const tag = a === 0 ? '— 未作答' : ok ? '✔ 答對' : '✘ 答錯';
-    h += `<div class="exp ${ok ? 'ok' : 'bad'}" id="exp"><div class="res">${tag}　正解 ${q.ans ? `(${q.ans}) ${esc(q.opts[q.ans - 1])}` : '送分題（任何答案都算對）'}</div>
+    h += `<div class="exp ${ok ? 'ok' : 'bad'}" id="exp"><div class="res">${tag}　正解 ${q.ans ? [].concat(q.ans).map(k => `(${k}) ${esc(q.opts[k - 1])}`).join('　') : '送分題（任何答案都算對）'}</div>
       ${q.exp.map(e => `<p${e.startsWith('✔') ? ' class="fix"' : ''}>${esc(e)}</p>`).join('')}${q.refs ? `<p class="refs">歷屆出處：${esc(q.refs)}</p>` : ''}
       ${q.ch ? `<p><a class="btnlink" href="${noteChHref(q.ch)}" target="_blank" rel="noopener">本章考點</a></p>` : ''}</div>`;
   }
@@ -897,13 +992,18 @@ function submitMock() {
   const pre = /^sim-/.test(c.pid) ? anaData(c.pid.slice(4)) : null;
   let right = 0;
   const seen = [0, 0];
+  const nu = {c: 0, t: 0}, ol = {c: 0, t: 0}; // 本卷新題／做過的題
   p.items.forEach(q => {
-    const a = c.ans[q.id], was = c.fresh != null && !!S.rec[q.id];
+    const a = c.ans[q.id], had = !!S.rec[q.id], was = c.fresh != null && had;
     if (a != null) record(q, a, false, 'm');
     else if (q.ans != null) S.wrong[q.id] = Date.now();
     const ok = a != null ? isOk(q, a) : q.ans == null;
     if (ok) right++;
     if (was) { seen[1]++; if (ok) seen[0]++; }
+    if (q.ans != null) {
+      if (!had) { nu.t++; if (ok) nu.c++; }
+      else { ol.t++; if (ok) ol.c++; }
+    }
   });
   const score = score100(right, p.items.length);
   const m = S.mock[p.id] || {best: 0, times: 0};
@@ -911,9 +1011,10 @@ function submitMock() {
   S.mock[p.id] = m;
   const used = Math.round((Math.min(Date.now(), c.end) - c.start) / 60000);
   const rs = p.items.map(q => { const a = c.ans[q.id]; return a == null ? (q.ans == null ? '1' : '-') : isOk(q, a) ? '1' : '0'; }).join('');
+  const split = {nu, ol, nuPct: nu.t ? Math.round(nu.c / nu.t * 100) : null, olPct: ol.t ? Math.round(ol.c / ol.t * 100) : null};
   S.hist.unshift(Object.assign({pid: p.id, name: p.name, score, used, ts: Date.now(), date: new Date().toLocaleString('zh-TW', {hour12: false}),
-    s: (p.items.find(q => q && q.s) || {}).s, r: rs, k: p.items.map(q => (c.mk || {})[q.id] || 0).join(''), tm: p.items.map(q => Math.round(((c.tm || {})[q.id] || 0) / 1000)), est: pre && pre.pass != null ? Math.round(pre.E / pre.N * 100) : null, ev: 3}, paperOf(p.id) ? {} : {ids: c.ids}, c.fresh != null ? {fresh: c.fresh} : {}));
-  result = {p, ans: {...c.ans}, mk: {...(c.mk || {})}, score, right, used, i: 0, fresh: c.fresh, adj: simAdj(p, c.fresh, right, seen)};
+    s: (p.items.find(q => q && q.s) || {}).s, r: rs, k: p.items.map(q => (c.mk || {})[q.id] || 0).join(''), tm: p.items.map(q => Math.round(((c.tm || {})[q.id] || 0) / 1000)), est: pre && pre.pass != null ? Math.round(pre.E / pre.N * 100) : null, ev: 3, split}, paperOf(p.id) ? {} : {ids: c.ids}, c.fresh != null ? {fresh: c.fresh} : {}));
+  result = {p, ans: {...c.ans}, mk: {...(c.mk || {})}, score, right, used, i: 0, fresh: c.fresh, adj: simAdj(p, c.fresh, right, seen), split};
   if (result.adj) S.hist[0].adj = result.adj.score;
   if (c.day) S.day = null;
   S.cur = null;
@@ -931,14 +1032,64 @@ function simAdj(p, fresh, right, seen) {
 }
 function showResult() {
   view = 'result';
-  const r = result;
+  const r = result, sp = r.split || {};
+  const nuLine = sp.nu && sp.nu.t
+    ? `<p><b>本卷新題答對率 ${sp.nuPct}%</b>（${sp.nu.c}/${sp.nu.t}）＝交卷前你沒做過的題${sp.nuPct < 55 ? '　→ 偏低，法規優先補單屆衝刺' : ''}</p>`
+    : '';
+  const olLine = sp.ol && sp.ol.t
+    ? `<p class="mut">本卷做過的題答對率 ${sp.olPct}%（${sp.ol.c}/${sp.ol.t}）</p>` : '';
   app.innerHTML = `<header class="bar"><button data-act="home">← 首頁</button><span>${r.p.name}</span><span></span></header><main>
     <div class="card center"><div class="big">${r.score} 分</div>
-    <p class="${r.score >= 70 ? 'pass' : 'fail'}">${r.score >= 70 ? '及格 🎉' : '未達 70 分'}　答對 ${r.right} / ${r.p.items.length}　用時 ${r.used} 分鐘</p>${r.fresh != null ? `<p class="mut">本卷有 ${r.fresh} 題是你第一次做（模擬真考沒看過的題）</p>` : ''}${r.adj ? `<p class="mut">真考約 ${r.adj.want} 題是從沒出過的新題，這份只有 ${r.fresh} 題是你第一次做；差的 ${r.adj.miss} 題改用你第一次作答的答對率（${Math.round(r.adj.ft * 100)}%）估，換成真考約 <b>${r.adj.score} 分</b></p>` : ''}</div>
+    <p class="${r.score >= 70 ? 'pass' : 'fail'}">${r.score >= 70 ? '及格' : '未達 70 分'}　答對 ${r.right} / ${r.p.items.length}　用時 ${r.used} 分鐘</p>
+    ${nuLine}${olLine}
+    ${r.fresh != null ? `<p class="mut">組卷時預留 ${r.fresh} 題是你第一次做（對齊真考沒看過的比例）</p>` : ''}
+    ${r.adj ? `<p class="mut">真考約 ${r.adj.want} 題是從沒出過的新題，這份只有 ${r.fresh} 題是你第一次做；差的 ${r.adj.miss} 題改用你第一次作答的答對率（${Math.round(r.adj.ft * 100)}%）估，換成真考約 <b>${r.adj.score} 分</b></p>` : ''}
+    <p class="mut">新題答對率常駐顯示（不用開關）；總分好看但新題低＝真考仍危險。</p></div>
     <div class="card"><div class="mut">點題號看解析（綠＝對、紅＝錯或未答；題號下面是你的標記）</div>${mkLine(r.p.items, r.ans, r.mk)}<div class="grid">${r.p.items.map((q, k) => {
       const a = r.ans[q.id]; const ok = a != null ? isOk(q, a) : q.ans == null;
       return `<button class="${ok ? 'ok' : 'bad'}" data-act="rgo" data-arg="${k}">${k + 1}${mkTag((r.mk || {})[q.id])}</button>`; }).join('')}</div>
-    <button class="primary" data-act="rwrong" style="margin-top:10px">只看錯題解析</button></div></main>`;
+    <button class="primary" data-act="rwrong" style="margin-top:10px">只看錯題解析</button>
+    ${/^sim-/.test(r.p.id || '') || (r.p.items[0] && r.p.items[0].s === 'law') ? `<button data-act="sprint" data-arg="${(r.p.items.find(q => q && q.s) || {}).s || 'law'}" style="margin-top:8px">打開單屆衝刺清單</button>` : ''}</div></main>`;
+  window.scrollTo(0, 0);
+}
+
+/* ---------- 單屆衝刺清單（常駐入口、點進去用） ---------- */
+function sprintList(s) {
+  return POOL[s].filter(q => !q.old && q.n < 2 && q.ans != null)
+    .sort((a, b) => (b.sw || 0) - (a.sw || 0) || (ORDER[a.id] - ORDER[b.id]));
+}
+function sprintStats(s) {
+  const L = sprintList(s), left = L.filter(q => !S.sprint[q.id]).length;
+  return {n: L.length, left, done: L.length - left};
+}
+function showSprint(s) {
+  view = 'sprint';
+  S.prefs.s = s;
+  const L = sprintList(s), st = sprintStats(s);
+  const by = {};
+  L.forEach(q => { (by[q.ch] = by[q.ch] || []).push(q); });
+  let h = `<header class="bar"><button data-act="home">← 返回</button><span>${SHORT[s]}｜單屆衝刺</span><span></span></header><main>
+    <div class="card"><b>只考過 1 屆</b>　未勾 ${st.left}/${st.n}
+    <div class="mut">先刷「未勾前 30」或單章；題目清單預設收合，點章節才展開（避免一次滾 400+ 題）。勾選＝先略過。</div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+      <button class="primary" data-act="sprgo" data-arg="${s}|__top__">刷未勾前 30 題</button>
+      <button data-act="sprclr" data-arg="${s}">清除本科勾選</button>
+    </div></div>`;
+  Object.keys(by).forEach(ch => {
+    const rows = by[ch], left = rows.filter(q => !S.sprint[q.id]);
+    h += `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+      <b>${esc(ch)}</b><span class="mut">未勾 ${left.length}/${rows.length}</span>
+      <button class="primary" data-act="sprgo" data-arg="${s}|${encodeURIComponent(ch)}" ${left.length ? '' : 'disabled'}>刷本章未勾</button></div>
+      <details style="margin-top:8px"><summary class="mut" style="cursor:pointer">展開題目勾選（${rows.length}）</summary>`;
+    rows.forEach(q => {
+      const on = !!S.sprint[q.id], stem = String(q.stem || '').replace(/\s+/g, '').slice(0, 28);
+      h += `<label class="row" style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:6px 0">
+        <input type="checkbox" data-sprchk="${q.id}" ${on ? 'checked' : ''} style="margin-top:4px">
+        <span><b>${esc(q.id)}</b> <span class="mut">sw ${(q.sw || 0).toFixed(3)}</span><br>${esc(stem)}…</span></label>`;
+    });
+    h += '</details></div>';
+  });
+  app.innerHTML = h + '</main>';
   window.scrollTo(0, 0);
 }
 
@@ -1003,19 +1154,35 @@ function act(a, arg) {
       if (S.cur && !confirm('會放棄目前未完成的模擬考，確定開始新的一份？')) return;
       S.day = null;
       const p = paperOf(arg);
-      if (!confirm(`${p.name}\n限時 ${p.min} 分鐘${S.prefs.mshuf ? '、題目隨機順序' : ''}，按確定開始計時。`)) return;
-      S.cur = {pid: p.id, ids: mockOrder(p.items.map(q => q.id)), name: p.name, min: p.min, ans: {}, i: 0, start: Date.now(), end: Date.now() + p.min * 60000}; save(); showMock(); break; }
+      if (!confirm(`${p.name}\n限時 ${p.min} 分鐘${mockShuffleNote()}，按確定開始計時。`)) return;
+      { const ids = mockOrder(p.items.map(q => q.id));
+        S.cur = {pid: p.id, ids, omap: mockOptMaps(ids), name: p.name, min: p.min, ans: {}, i: 0, start: Date.now(), end: Date.now() + p.min * 60000}; }
+      save(); showMock(); break; }
     case 'sstart': {
       if (S.cur && !confirm('會放棄目前未完成的模擬考，確定開始新的一份？')) return;
       S.day = null;
       const min = subjMin(arg), name = `仿真模擬考 ${SHORT[arg]}`, g = genSim(arg);
-      if (!confirm(`${name}\n限時 ${min} 分鐘${S.prefs.mshuf ? '、題目隨機順序' : ''}，按確定開始計時。\n（其中 ${g.fresh} 題是你還沒做過的）`)) return;
-      S.cur = {pid: `sim-${arg}`, ids: mockOrder(g.ids), name, min, fresh: g.fresh, ans: {}, i: 0, start: Date.now(), end: Date.now() + min * 60000};
+      if (!confirm(`${name}\n限時 ${min} 分鐘${mockShuffleNote()}，按確定開始計時。\n（其中 ${g.fresh} 題是你還沒做過的）`)) return;
+      { const ids = mockOrder(g.ids);
+        S.cur = {pid: `sim-${arg}`, ids, omap: mockOptMaps(ids), name, min, fresh: g.fresh, ans: {}, i: 0, start: Date.now(), end: Date.now() + min * 60000}; }
       save(); showMock(); break; }
     case 'bstart': { const B = boostList(arg);
       startSession(B.list, `${SHORT[arg]}｜提分衝刺（這份粗估值 ${B.gain.toFixed(1)} 分）`, 'hot'); break; }
+    case 'sprint': showSprint(arg || 'law'); break;
+    case 'sprgo': {
+      const i = String(arg).indexOf('|'), s = String(arg).slice(0, i), raw = String(arg).slice(i + 1);
+      const top = raw === '__top__';
+      const ch = top ? null : decodeURIComponent(raw);
+      let L = sprintList(s).filter(q => !S.sprint[q.id]);
+      if (ch) L = L.filter(q => q.ch === ch);
+      if (top) L = L.slice(0, 30);
+      if (!L.length) { alert('沒有未勾的單屆題了'); return; }
+      startSession(L, `${SHORT[s]}｜單屆衝刺｜${top ? '未勾前30' : ch}`, 'hot'); break; }
+    case 'sprclr': {
+      sprintList(arg).forEach(q => { delete S.sprint[q.id]; });
+      save(); showSprint(arg); break; }
     case 'astart': { const [s, k] = arg.split('|'), L = anaList(s, k);
-      if (!L.list.length) { alert('這裡沒有需要加強的題目了 👍'); return; }
+      if (!L.list.length) { alert('這裡沒有需要加強的題目了'); return; }
       startSession(L.list, L.title, 'hot'); break; }
     case 'resume': if (S.cur.end <= Date.now()) { alert('時間已到，自動交卷'); submitMock(); } else showMock(); break;
     case 'abandon': if (confirm('確定放棄這份模擬考？作答不會計分。')) { if (S.cur && S.cur.day) S.day = null; S.cur = null; save(); home(); } break;
@@ -1030,7 +1197,7 @@ function act(a, arg) {
       if (!result.list.length) { alert('全對，沒有錯題！'); return; }
       result.i = 0; showReview(); break; }
     case 'reset': if (confirm('確定清除所有作答紀錄、錯題本、收藏與模擬考成績？')) {
-      S = {rec: {}, wrong: {}, fav: {}, mock: {}, hist: [], cur: null, prefs: S.prefs, plan: {chk: {}, snap: {}}, resetAt: Date.now()}; save(); home(); } break;
+      S = {rec: {}, wrong: {}, fav: {}, mock: {}, hist: [], cur: null, sprint: {}, prefs: S.prefs, plan: {chk: {}, snap: {}}, resetAt: Date.now()}; save(); home(); } break;
     case 'export': downloadBackup(); break;
     case 'exportcopy': {
       const t = JSON.stringify(backupPayload());
@@ -1072,6 +1239,14 @@ app.addEventListener('change', e => {
   }
   if (e.target.dataset.plan === 'days') { setPlanDays(+e.target.value); home(); window.scrollTo(0, 0); return; }
   if (e.target.dataset.plan === 'day') { setPlanDay(+e.target.value); home(); return; }
+  if (e.target.dataset.sprchk) {
+    const id = e.target.dataset.sprchk;
+    if (e.target.checked) S.sprint[id] = Date.now(); else delete S.sprint[id];
+    save();
+    // 只更新該章摘要數字，避免整頁重繪丟掉捲動；簡化：重畫清單
+    showSprint(S.prefs.s || 'law');
+    return;
+  }
   const k = e.target.dataset.pref;
   if (!k) return;
   S.prefs[k] = (k === 'shuf' || k === 'mshuf') ? e.target.checked : k === 'star' ? +e.target.value : e.target.value;
@@ -1141,7 +1316,7 @@ async function gistFile(g) {
 }
 function shareState(x) {
   return {rec: x.rec, wrong: x.wrong, gone: x.gone || {}, fav: x.fav, favGone: x.favGone || {}, mock: x.mock, hist: x.hist,
-          plan: x.plan || {chk: {}, snap: {}}, psess: x.psess || null, resetAt: x.resetAt || 0};
+          sprint: x.sprint || {}, plan: x.plan || {chk: {}, snap: {}}, psess: x.psess || null, resetAt: x.resetAt || 0};
 }
 function mergeState(L, R) {
   const cut = Math.max(L.resetAt || 0, R.resetAt || 0), ok = t => (t || 0) >= cut, each = (m, f) => Object.entries(m || {}).forEach(f);
@@ -1181,7 +1356,9 @@ function mergeState(L, R) {
   [lp.open, rp.open].forEach(m => each(m, ([k, t]) => { if (ok(t)) open[k] = Math.min(open[k] || Infinity, t); }));
   const psess = [L.psess, R.psess].filter(p => p && ok(p.t)).sort((a, b) => b.t - a.t)[0] || null;
   const day = [lp.day, rp.day].filter(d => d && ok(d.t)).sort((a, b) => b.t - a.t)[0];
-  Object.assign(L, {rec, mock, hist: hist.slice(0, 300), plan: Object.assign({chk, snap, snapT, open}, day ? {day} : {}), psess, resetAt: cut});
+  const sprint = {};
+  [L.sprint, R.sprint].forEach(m => each(m, ([id, t]) => { if (ok(t)) sprint[id] = Math.max(sprint[id] || 0, t); }));
+  Object.assign(L, {rec, mock, hist: hist.slice(0, 300), sprint, plan: Object.assign({chk, snap, snapT, open}, day ? {day} : {}), psess, resetAt: cut});
 }
 async function syncNow(rerender, gap = PUT_GAP) {
   if (!syncCfg().token || syncBusy) return;
@@ -1257,7 +1434,7 @@ function syncCard() {
 }
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(true); }, PULL_GAP);
 
-const PAGE_VER = '1796231569';
+const PAGE_VER = '1796236098';
 /* 總入口進來常吃到瀏覽器舊 HTML；?_= 只用來強迫抓新，進站後立刻從網址列拿掉 */
 (function () {
   try {
@@ -1316,14 +1493,14 @@ try {
 }
 if (syncCfg().token) syncNow(true);
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js?v=2').catch(() => {});
 }
 checkUpdate();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') { syncNow(true); checkUpdate(); }
   else if (localStorage.getItem(DIRTY_KEY)) syncNow(false, FLUSH_GAP);
 });
-setInterval(checkUpdate, 30 * 60 * 1000);
+setInterval(checkUpdate, 10 * 60 * 1000);
 </script>
 </body>
 </html>
