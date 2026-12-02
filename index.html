@@ -89,12 +89,12 @@ const BOOST_PRESETS = {
   law: [
     {label: '⚡法規① 錯的／非屬', star: 0, pat: 'wrong', mode: 'weak'},
     {label: '🔢法規② 數字／期限', star: 0, pat: 'num', mode: 'weak'},
-    {label: '📚法規③ 全部題（未做）', star: 0, pat: '', mode: 'new'},
+    {label: '📚法規③ 全部題', star: 0, pat: '', mode: 'all'},
   ],
   prac: [
     {label: '⭐實務① 高頻鎖分', star: 1, pat: '', mode: 'weak'},
     {label: '❌實務② 錯的／非屬', star: 0, pat: 'wrong', mode: 'weak'},
-    {label: '🔥實務③ 全部題拉分', star: 0, pat: '', mode: 'new'},
+    {label: '🔥實務③ 全部題', star: 0, pat: '', mode: 'all'},
   ],
 };
 const save = quiet => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} if (!quiet) markDirty(); };
@@ -475,7 +475,7 @@ function practiceTab() {
   const presets = BOOST_PRESETS[p.s] || [
     {label: '⭐① 高頻鎖分', star: 1, pat: '', mode: 'weak'},
     {label: '❌② 錯的／非屬', star: 0, pat: 'wrong', mode: 'weak'},
-    {label: '🔥③ 全部題拉分', star: 0, pat: '', mode: 'new'},
+    {label: '🔥③ 全部題', star: 0, pat: '', mode: 'all'},
   ];
   const tip = p.s === 'law'
     ? '題目＝證基會官方公開題庫（116 版：常識 558＋道德 616 題，2027-01-01 起適用）。真考從題庫抽常識 50＋道德 50 題、60 分鐘、合計 70 分及格。標 🆕＝116 版新題、✏️＝116 版改過選項或答案；最後一章是 113 版才有的舊題，2026 年底前考試才需要。解析為自編，⚠＝依現行法規要注意的題目（考試仍照官方答案）。'
@@ -1249,7 +1249,7 @@ function syncCard() {
 }
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(true); }, PULL_GAP);
 
-const PAGE_VER = '1796230975';
+const PAGE_VER = '1796231213';
 /* 總入口進來常吃到瀏覽器舊 HTML；?_= 只用來強迫抓新，進站後立刻從網址列拿掉 */
 (function () {
   try {
