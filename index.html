@@ -224,7 +224,13 @@ function withOptMap(q, map) {
   let ans = q.ans;
   if (Array.isArray(ans)) ans = ans.map(a => map.indexOf(a - 1) + 1);
   else if (ans != null) ans = map.indexOf(ans - 1) + 1;
-  return Object.assign({}, q, {opts, ans});
+  // 解析常寫「選項N」＝原始卷序；選項洗牌後改成畫面上的號碼，避免對不上
+  const remap = s => String(s).replace(/選項([1-4])/g, (_, n) => {
+    const d = map.indexOf(+n - 1) + 1;
+    return d > 0 ? `選項${d}` : `選項${n}`;
+  });
+  const exp = q.exp ? q.exp.map(remap) : q.exp;
+  return Object.assign({}, q, {opts, ans, exp});
 }
 function mockOptMaps(ids) {
   if (!S.prefs.mshuf) return null;
@@ -394,7 +400,7 @@ const dayTime = di => planStartMs() + di * 86400000;
 const dayOpen = di => di <= todayIdx() || !!(S.plan.open || {})[di];
 const dayStart = di => Math.min(dayTime(di), (S.plan.open || {})[di] || Infinity);
 function noteHref(prefix) {
-  if (typeof prefix === 'string' && prefix.endsWith('.html')) return `${prefix}?v=1796329360`;
+  if (typeof prefix === 'string' && prefix.endsWith('.html')) return `${prefix}?v=1796330538`;
   const ids = [].concat(prefix).map(p => Object.keys(NOTE).find(t => t.startsWith(p))).filter(Boolean).map(k => NOTE[k]);
   return '';
 }
@@ -1445,7 +1451,7 @@ function syncCard() {
 }
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(true); }, PULL_GAP);
 
-const PAGE_VER = '1796329360';
+const PAGE_VER = '1796330538';
 /* 總入口進來常吃到瀏覽器舊 HTML；?_= 只用來強迫抓新，進站後立刻從網址列拿掉 */
 (function () {
   try {
