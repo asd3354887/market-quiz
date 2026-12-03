@@ -394,7 +394,7 @@ const dayTime = di => planStartMs() + di * 86400000;
 const dayOpen = di => di <= todayIdx() || !!(S.plan.open || {})[di];
 const dayStart = di => Math.min(dayTime(di), (S.plan.open || {})[di] || Infinity);
 function noteHref(prefix) {
-  if (typeof prefix === 'string' && prefix.endsWith('.html')) return `${prefix}?v=1796265421`;
+  if (typeof prefix === 'string' && prefix.endsWith('.html')) return `${prefix}?v=1796329360`;
   const ids = [].concat(prefix).map(p => Object.keys(NOTE).find(t => t.startsWith(p))).filter(Boolean).map(k => NOTE[k]);
   return '';
 }
@@ -870,9 +870,10 @@ function qCard(q, a, reveal, label) {
   const patTag = q.pat && PAT_LABEL[q.pat] ? `　〔${PAT_LABEL[q.pat]}〕` : '';
   const meta = label || (q.old ? `${q.id}　${q.tag ? q.tag + '　' : ''}📜 ${esc(q.ch)}${patTag}` : q.ch ? `${q.id}　${q.tag ? q.tag + '　' : ''}${esc(q.ch)}${patTag}` : `${q.id}${patTag}`);
   let h = `<div class="card"><div class="meta">${meta}</div><div class="stem">${esc(q.stem)}</div><div class="opts">`;
-  const lock = a !== undefined; // 已作答（含未作答用 0）才鎖選項
-  const peek = !!S.prefs.peek && view === 'sess' && !lock;
-  const shown = (reveal && lock) || peek;
+  // 模擬考（reveal=false）交卷前可改選；練習顯示解析後才鎖
+  const lock = reveal && a !== undefined;
+  const peek = !!S.prefs.peek && view === 'sess' && a === undefined;
+  const shown = (reveal && a !== undefined) || peek;
   const picked = a != null && a !== 0;
   q.opts.forEach((o, k) => {
     const n = k + 1;
@@ -1444,7 +1445,7 @@ function syncCard() {
 }
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(true); }, PULL_GAP);
 
-const PAGE_VER = '1796265421';
+const PAGE_VER = '1796329360';
 /* 總入口進來常吃到瀏覽器舊 HTML；?_= 只用來強迫抓新，進站後立刻從網址列拿掉 */
 (function () {
   try {
